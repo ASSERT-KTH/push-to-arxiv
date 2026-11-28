@@ -56,7 +56,8 @@ def command_args(text: str, name: str) -> list[str]:
 
 
 def to_plain(tex: str) -> str:
-    text = _apply(_DROP, tex, keep=False)
+    text = re.sub(r"\\\\(?:\s*\[[^\]]*\])?|\\newline\b", " ", tex)  # line breaks
+    text = _apply(_DROP, text, keep=False)
     text = re.sub(r"\\href\s*\{([^}]*)\}\s*\{([^}]*)\}", r"\2 (\1)", text)
     text = re.sub(r"\\url\s*\{([^}]*)\}", r"\1", text)
     text = _apply(_UNWRAP, text, keep=True)

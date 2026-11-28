@@ -14,7 +14,7 @@ import pytest
 from push_to_arxiv._context import Context
 from push_to_arxiv._hidden import INJECTION, INVISIBLE
 from push_to_arxiv._html import parse_latexml
-from push_to_arxiv._links import check_url
+from push_to_arxiv._links import check_url, collect_urls
 from push_to_arxiv._metadata import extract, leftover_macros, to_plain
 from push_to_arxiv._pdfq import font_findings, image_findings, parse_table
 from push_to_arxiv.cli import main
@@ -116,6 +116,8 @@ def test_metadata_extraction() -> None:
     assert leftover_macros("energy $\\alpha$ is kept") == []
     macro = extract(r"\newcommand{\tool}{{\sc Episteme}\xspace}\title{\tool: Agents}")
     assert to_plain(macro["title"]) == "Episteme: Agents"
+    assert to_plain(r"Operating System \\ Entirely\\[2pt] Written\newline by AI") == \
+        "Operating System Entirely Written by AI"
     two = extract(r"\newcommand{\t}{A}\newcommand{\tname}{B}\title{\t{} and \tname}")
     assert to_plain(two["title"]) == "A and B"
     acm = extract(r"\author{Grace Hopper}\affiliation{\institution{Navy}}\author{Bob}")
@@ -170,3 +172,15 @@ def test_check_url(server: str) -> None:
     assert check_url(f"{server}/wall") == ("unreachable", "HTTP 403")
     rule, _ = check_url("http://127.0.0.1:9/refused") or ("", "")
     assert rule == "dead-link"
+
+
+def test_bib_url_locations(tmp_path: Path) -> None:
+    ctx = Context(src=tmp_path, main="main.tex", work=tmp_path / "w", out=tmp_path)
+    (tmp_path / "main.tex").write_text("\\url{https://a.org/x}\n")
+    (tmp_path / "refs.bib").write_text(
+        "@misc{k,\n  howpublished = {\\url{https://b.org/y}},\n  doi = {10.1/z}\n}\n")
+    assert collect_urls(ctx) == {
+        "https://a.org/x": ("main.tex", 1),
+        "https://b.org/y": ("refs.bib", 2),
+        "https://doi.org/10.1/z": ("refs.bib", 3),
+    }

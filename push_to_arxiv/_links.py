@@ -35,6 +35,9 @@ def collect_urls(ctx: Context) -> dict[str, tuple[str, int]]:
             urls.setdefault(_clean(m.group(1)), (rel, n))
     for bib in sorted(ctx.src.rglob("*.bib")):
         text = bib.read_text(errors="replace")
+        for m in _TEX_URL.finditer(text):  # howpublished = {\url{...}}
+            urls.setdefault(_clean(m.group(1)), (str(bib.relative_to(ctx.src)),
+                                                 text.count("\n", 0, m.start()) + 1))
         for m in _BIB_URL.finditer(text):
             value = _clean(m.group(2))
             if m.group(1).lower() == "doi" and not value.startswith("http"):
