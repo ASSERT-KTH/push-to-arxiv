@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 
 from push_to_arxiv._finding import Finding
+from push_to_arxiv._pipeline import STEPS
 from push_to_arxiv._steps import _log_findings, bib_files
 from push_to_arxiv.cli import find_main, main
 
@@ -24,7 +25,7 @@ def _run_json(capsys: pytest.CaptureFixture[str], *args: str) -> tuple[int, dict
 
 @needs_tex
 def test_fixture_paper_end_to_end(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
-    code, out = _run_json(capsys, str(FIXTURE), "--out", str(tmp_path), "--skip", "hallucinations")
+    code, out = _run_json(capsys, str(FIXTURE), "--out", str(tmp_path), "--skip", "hallucinations,links,html")
     rules = {(f["step"], f["rule"]) for f in out["findings"]}
     assert code == 1
     assert ("build", "undefined-reference") in rules
@@ -43,7 +44,7 @@ def test_fixture_paper_end_to_end(tmp_path: Path, capsys: pytest.CaptureFixture[
 @pytest.mark.skipif(not shutil.which("check-hallucinations"), reason="no check-hallucinations")
 def test_fake_reference_is_reported(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     _, out = _run_json(capsys, str(FIXTURE), "--out", str(tmp_path),
-                       "--skip", "build,clean,verify,package,llmism")
+                       "--skip", ",".join(s for s in STEPS if s != "hallucinations"))
     keys = [f["message"].split(":")[0] for f in out["findings"] if f["step"] == "hallucinations"]
     assert keys == ["fake"]
 
@@ -52,7 +53,7 @@ def test_source_tree_untouched(tmp_path: Path, capsys: pytest.CaptureFixture[str
     src = tmp_path / "paper"
     shutil.copytree(FIXTURE, src)
     before = sorted(p.name for p in src.iterdir())
-    main(["check", str(src), "--out", str(tmp_path), "--skip", "hallucinations,llmism"])
+    main(["check", str(src), "--out", str(tmp_path), "--skip", "hallucinations,llmism,links"])
     assert sorted(p.name for p in src.iterdir()) == before
 
 
