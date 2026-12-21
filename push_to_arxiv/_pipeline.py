@@ -20,6 +20,7 @@ from ._steps import (
     step_package,
     step_verify,
 )
+from ._venue import step_venue
 
 STEPS: dict[str, Callable[[Context], list[Finding]]] = {
     "build": step_build,
@@ -28,6 +29,7 @@ STEPS: dict[str, Callable[[Context], list[Finding]]] = {
     "package": step_package,
     "hidden": step_hidden,
     "anonymization": step_anonymization,
+    "venue": step_venue,
     "pdf": step_pdf,
     "metadata": step_metadata,
     "html": step_html,

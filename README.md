@@ -96,14 +96,18 @@ author said yes.
 6. `anonymization`: double-blind leftovers in a public version: `Anonymous`
    author, anonymous class option, review line numbers, `anonymous.4open.science`
    links, "removed for blind review"; a PDF without Title metadata.
-7. `pdf`: Type 3 (bitmap) and unembedded fonts, raster images under 150 ppi, lines
+7. `venue`: what says where the paper is submitted, which a preprint must not: journal
+   macros that print it (`\journalname`, `\journal`, `\acmConference`, ...), and in the
+   PDF text "manuscript No.", "date of receipt and acceptance", "Manuscript submitted
+   to ...", "Submitted to ..."; a page neither A4 nor US Letter (a draft geometry).
+8. `pdf`: Type 3 (bitmap) and unembedded fonts, raster images under 150 ppi, lines
    more than 5pt into the margin.
-8. `metadata`: writes the form fields; checks the abstract exists, fits arXiv's 1920
+9. `metadata`: writes the form fields; checks the abstract exists, fits arXiv's 1920
    characters, cites nothing, has no LaTeX left, and links the code repository.
-9. `html`: renders with LaTeXML; each LaTeXML error or warning is a place where
+10. `html`: renders with LaTeXML; each LaTeXML error or warning is a place where
    arXiv's HTML version differs from the PDF.
-10. `links`: every `\url`, `\href`, `.bib` url/doi and PDF link resolves (DOIs only
+11. `links`: every `\url`, `\href`, `.bib` url/doi and PDF link resolves (DOIs only
     need doi.org to redirect; a 403 or 5xx is a warning, often a bot wall); a code
     repository needs an archived snapshot (Zenodo DOI, Software Heritage).
-11. `hallucinations`: `check-hallucinations` on each `.bib` the paper declares.
-12. `llmism`: `llmism detect` on each shipped `.tex`, at source line numbers.
+12. `hallucinations`: `check-hallucinations` on each `.bib` the paper declares.
+13. `llmism`: `llmism detect` on each shipped `.tex`, at source line numbers.

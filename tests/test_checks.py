@@ -1,4 +1,4 @@
-"""Tests for the content checks: hidden, anonymization, pdf, metadata, html, links."""
+"""Tests for the content checks: hidden, anonymization, venue, pdf, metadata, html, links."""
 
 from __future__ import annotations
 
@@ -17,6 +17,7 @@ from push_to_arxiv._html import parse_latexml
 from push_to_arxiv._links import check_url, collect_urls
 from push_to_arxiv._metadata import extract, leftover_macros, to_plain
 from push_to_arxiv._pdfq import font_findings, image_findings, parse_table
+from push_to_arxiv._venue import page_finding, text_findings
 from push_to_arxiv.cli import main
 
 FIXTURES = Path(__file__).parent / "fixtures"
@@ -184,3 +185,37 @@ def test_bib_url_locations(tmp_path: Path) -> None:
         "https://b.org/y": ("refs.bib", 2),
         "https://doi.org/10.1/z": ("refs.bib", 3),
     }
+
+
+@needs_tex
+def test_venue_paper(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    """acmart in manuscript mode with \\acmConference: the venue in source and in the PDF."""
+    code, out = _check(capsys, "venue", tmp_path, OFFLINE + ",html")
+    venue = {(f["rule"], f["line"], f["severity"]) for f in out["findings"] if f["step"] == "venue"}
+    assert code == 1
+    assert venue == {("acm-venue", 2, "error"),  # \\acmConference
+                     ("submitted-to", 0, "error")}  # "Manuscript submitted to ACM"
+    # "patches submitted to the project" and US Letter pages: no finding
+
+
+def test_venue_text_rules() -> None:
+    def rules(text: str) -> list[str]:
+        return [f.rule for f in text_findings(text, "main.tex")]
+
+    assert rules("Empirical Software Engineering manuscript No.\n(will be inserted by the "
+                 "editor)\nthe date of receipt and acceptance should be inserted later") == \
+        ["manuscript-box", "receipt-date"]
+    assert rules("Manuscript submitted to ACM") == ["submitted-to"]
+    assert rules("ManuscriptsubmittedtoACM") == ["submitted-to"]  # extraction lost spaces
+    assert rules("Patchessubmittedtotheprojectarereviewed.") == []
+    assert rules("Submitted to ICSE 2027.") == ["submitted-to"]
+    assert rules("Under review at TOSEM") == ["submitted-to"]
+    assert rules("Patches submitted to the project are reviewed by maintainers.") == []
+    assert rules("Karyotakis D (2025) Commit times. Empirical Software Engineering 31(3)") == []
+    assert rules("pull requests under review for weeks") == []
+
+
+def test_page_size() -> None:
+    assert page_finding(595.276, 841.89, "m") is None  # A4
+    assert page_finding(612, 792, "m") is None  # US Letter
+    assert page_finding(567.1, 741.3, "m") is not None  # a preview geometry

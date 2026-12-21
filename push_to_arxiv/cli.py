@@ -22,6 +22,7 @@ steps, in order:
   package         <paper>-arxiv.tar.gz, 50 MB limit, file names
   hidden          invisible Unicode, white/tiny text, prompts aimed at LLM reviewers
   anonymization   double-blind leftovers, PDF Title/Author metadata
+  venue           the venue the paper is submitted to; non-A4/Letter pages
   pdf             Type 3 and unembedded fonts, low-resolution images, overfull lines
   metadata        <paper>-arxiv-metadata.txt for the arXiv form; abstract checks
   html            <paper>-html/ rendered by LaTeXML, as arXiv's HTML version
