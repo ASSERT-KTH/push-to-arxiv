@@ -1,4 +1,4 @@
-"""`push-to-arxiv submit`: fill arXiv's submission form in a browser, up to the Preview page.
+"""`push-to-arxiv save-draft`: save an arXiv draft in a browser, stopping on the Preview page.
 
 Drives arxiv.org/submit with Playwright in a browser profile of its own, where the user logs
 in once (the command never types a password). It starts a new draft (or reuses one with
@@ -24,7 +24,7 @@ from typing import Any
 
 from ._finding import Finding
 
-STEP = "submit"
+STEP = "save-draft"
 ARXIV = "https://arxiv.org"
 PROFILE = Path.home() / ".local" / "state" / "push-to-arxiv" / "browser"
 LICENSES = {
@@ -84,15 +84,16 @@ def _err(rule: str, message: str) -> Finding:
     return Finding(STEP, rule, message)
 
 
-def submit(tarball: Path, meta: Metadata, *, draft: str | None, accept_agreement: bool,
+def save_draft(tarball: Path, meta: Metadata, *, draft: str | None, accept_agreement: bool,
            license_key: str, base: str = ARXIV, profile: Path = PROFILE, headless: bool = False,
            login_timeout: float = 600) -> Result:
     result = Result(draft=draft or "")
     try:
+        from playwright.sync_api import Error as PlaywrightError
         from playwright.sync_api import sync_playwright
     except ImportError:
         result.findings.append(_err("tool-missing", "playwright is not installed: "
-                                    "pip install 'push-to-arxiv[submit]' && playwright install chromium"))
+                                    "pip install 'push-to-arxiv[browser]' && playwright install chromium"))
         return result
     with sync_playwright() as p:
         profile.mkdir(parents=True, exist_ok=True)
@@ -114,8 +115,14 @@ def submit(tarball: Path, meta: Metadata, *, draft: str | None, accept_agreement
             page.goto(result.preview)
         except Stop as e:
             result.findings.append(_err("stopped", f"{e} (at {page.url})"))
+        except PlaywrightError as e:  # window closed, timeout, page changed under us
+            first = str(e).strip().splitlines()[0] if str(e).strip() else type(e).__name__
+            result.findings.append(_err("browser", f"{first} (at {page.url})"))
         finally:
-            ctx.close()
+            try:
+                ctx.close()
+            except PlaywrightError:
+                pass
     return result
 
 

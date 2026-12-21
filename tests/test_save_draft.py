@@ -1,14 +1,15 @@
-"""Tests of `push-to-arxiv submit` against a local fake of arXiv's submission pages."""
+"""Tests of `push-to-arxiv save-draft` against a local fake of arXiv's submission pages."""
 
 from __future__ import annotations
 
 import json
 from collections.abc import Iterator
 from pathlib import Path
+from typing import Any
 
 import pytest
 
-from push_to_arxiv._submit import canonical, read_metadata
+from push_to_arxiv._save_draft import canonical, read_metadata
 from push_to_arxiv.cli import main
 
 from .fake_arxiv import State, serve
@@ -47,8 +48,8 @@ def arxiv() -> Iterator[tuple[State, str]]:
     server.shutdown()
 
 
-def _submit(capsys: pytest.CaptureFixture[str], tmp: Path, url: str, *args: str) -> tuple[int, dict]:
-    code = main(["submit", *args, "--headless", "--json", "--base-url", url,
+def _save_draft(capsys: pytest.CaptureFixture[str], tmp: Path, url: str, *args: str) -> tuple[int, dict]:
+    code = main(["save-draft", *args, "--headless", "--json", "--base-url", url,
                  "--profile", str(tmp / "profile")])
     return code, json.loads(capsys.readouterr().out)
 
@@ -64,7 +65,7 @@ def test_read_metadata(paper: Path) -> None:
 def test_new_draft_stops_on_preview(paper: Path, arxiv: tuple[State, str],
                                     capsys: pytest.CaptureFixture[str]) -> None:
     state, url = arxiv
-    code, out = _submit(capsys, paper.parent, url, str(paper), "--accept-agreement")
+    code, out = _save_draft(capsys, paper.parent, url, str(paper), "--accept-agreement")
     assert code == 0, out
     assert out["draft"] == "42" and out["preview"].endswith("/submit/42/preview")
     assert [f["rule"] for f in out["findings"]] == ["missing-files"]  # a warning
@@ -84,7 +85,7 @@ def test_reused_draft_replaces_files(paper: Path, arxiv: tuple[State, str],
                                      capsys: pytest.CaptureFixture[str]) -> None:
     state, url = arxiv
     state.files = ["old.tar.gz"]
-    code, out = _submit(capsys, paper.parent, url, str(paper), "--draft", "42", "--cross-list", "")
+    code, out = _save_draft(capsys, paper.parent, url, str(paper), "--draft", "42", "--cross-list", "")
     assert code == 0, out
     assert state.start == {}  # the agreement page is not visited
     assert state.files == ["paper-arxiv.tar.gz"]
@@ -95,7 +96,7 @@ def test_compile_failure_stops(paper: Path, arxiv: tuple[State, str],
                                capsys: pytest.CaptureFixture[str]) -> None:
     state, url = arxiv
     state.compile_ok = False
-    code, out = _submit(capsys, paper.parent, url, str(paper), "--accept-agreement")
+    code, out = _save_draft(capsys, paper.parent, url, str(paper), "--accept-agreement")
     assert code == 1
     assert out["preview"] is None and "compile" in out["findings"][-1]["message"]
     assert state.metadata == {}
@@ -105,20 +106,20 @@ def test_logged_out_headless_stops(paper: Path, arxiv: tuple[State, str],
                                    capsys: pytest.CaptureFixture[str]) -> None:
     state, url = arxiv
     state.logged_in = False
-    code, out = _submit(capsys, paper.parent, url, str(paper), "--accept-agreement")
+    code, out = _save_draft(capsys, paper.parent, url, str(paper), "--accept-agreement")
     assert code == 1 and "log in" in out["findings"][0]["message"]
     assert state.start == {}
 
 
 def test_new_draft_needs_consent(paper: Path, capsys: pytest.CaptureFixture[str]) -> None:
     with pytest.raises(SystemExit) as e:
-        main(["submit", str(paper), "--base-url", "http://127.0.0.1:9"])
+        main(["save-draft", str(paper), "--base-url", "http://127.0.0.1:9"])
     assert e.value.code == 2
     assert "--accept-agreement" in capsys.readouterr().err
 
 
 def test_guard_blocks_final_submit(arxiv: tuple[State, str]) -> None:
-    from push_to_arxiv._submit import _guard_final_submit
+    from push_to_arxiv._save_draft import _guard_final_submit
 
     state, url = arxiv
     with playwright.sync_playwright() as p:
@@ -147,7 +148,23 @@ def test_corrupted_metadata_is_reported(paper: Path, arxiv: tuple[State, str],
                                         capsys: pytest.CaptureFixture[str]) -> None:
     state, url = arxiv
     state.corrupt = "abstract"
-    code, out = _submit(capsys, paper.parent, url, str(paper), "--accept-agreement")
+    code, out = _save_draft(capsys, paper.parent, url, str(paper), "--accept-agreement")
     assert code == 1
     assert [f["rule"] for f in out["findings"] if f["severity"] == "error"] == ["metadata-mismatch"]
     assert not state.submitted
+
+
+def test_closed_window_is_a_finding(paper: Path, arxiv: tuple[State, str],
+                                    capsys: pytest.CaptureFixture[str],
+                                    monkeypatch: pytest.MonkeyPatch) -> None:
+    """Closing the browser while it waits (for a login) ends with a finding, not a traceback."""
+    import push_to_arxiv._save_draft as sub
+
+    def closing_login(page: Any, *args: Any) -> None:
+        page.context.close()
+        page.wait_for_url(lambda u: "/login" not in u)
+
+    monkeypatch.setattr(sub, "_login", closing_login)
+    _, url = arxiv
+    code, out = _save_draft(capsys, paper.parent, url, str(paper), "--accept-agreement")
+    assert code == 1 and [f["rule"] for f in out["findings"]] == ["browser"]

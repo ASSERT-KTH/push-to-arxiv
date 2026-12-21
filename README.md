@@ -42,15 +42,15 @@ html: dist/paper-html
 
 Exit status: 0 no error finding, 1 error findings, 2 usage error.
 
-## Submitting
+## Saving an arXiv draft
 
 ```sh
-uv pip install -e '.[submit]' && playwright install chromium     # once
-push-to-arxiv submit dist/paper-arxiv.tar.gz --category cs.SE --accept-agreement
-push-to-arxiv submit dist/paper-arxiv.tar.gz --draft 8566659     # replace a draft's files
+uv pip install -e '.[browser]' && playwright install chromium     # once
+push-to-arxiv save-draft dist/paper-arxiv.tar.gz --category cs.SE --accept-agreement
+push-to-arxiv save-draft dist/paper-arxiv.tar.gz --draft 8566659     # replace a draft's files
 ```
 
-`submit` fills arxiv.org/submit in a browser and stops on the Preview page; it never
+`save-draft` fills arxiv.org/submit in a browser and stops on the Preview page; it never
 clicks Submit (a request guard blocks it too): you open the preview PDF and submit. It
 uses a browser profile of its own (`~/.local/state/push-to-arxiv/browser`): the first run
 opens a window where you log in; the command never types a password, and `--headless`
@@ -66,7 +66,7 @@ lines, or `--category` and `--cross-list`. The license defaults to CC BY 4.0 (`-
 
 On a new draft, arXiv's first page makes the submitter certify their contact details,
 accept the Submittal Agreement on behalf of all authors, and state that they are an
-author. `submit` does it only with `--accept-agreement`; an agent passes it only after the
+author. `save-draft` does it only with `--accept-agreement`; an agent passes it only after the
 author said yes.
 
 ## Outputs

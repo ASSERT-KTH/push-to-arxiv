@@ -1,4 +1,4 @@
-"""Command-line entry points: `push-to-arxiv check PAPER_DIR` and `push-to-arxiv submit TARBALL`."""
+"""Command-line entry points: `push-to-arxiv check PAPER_DIR` and `push-to-arxiv save-draft TARBALL`."""
 
 from __future__ import annotations
 
@@ -12,7 +12,7 @@ from pathlib import Path
 from ._context import Context
 from ._finding import Finding
 from ._pipeline import STEPS
-from ._submit import ARXIV, LICENSES, PROFILE, read_metadata, submit
+from ._save_draft import ARXIV, LICENSES, PROFILE, read_metadata, save_draft
 
 EPILOG = """\
 steps, in order:
@@ -36,7 +36,7 @@ exit status: 0 no error finding, 1 error findings, 2 usage error.
 """
 
 
-SUBMIT_EPILOG = """\
+SAVE_DRAFT_EPILOG = """\
 Logs in through a browser profile of its own (~/.local/state/push-to-arxiv/browser): the
 first run opens a window where you log in; the command never types a password. It uploads
 the tarball, keeps every file, requires arXiv's compilation to succeed, fills the metadata
@@ -49,7 +49,7 @@ exit status: 0 stopped on Preview, 1 stopped earlier (see findings), 2 usage err
 """
 
 
-def _submit_command(parser: argparse.ArgumentParser, args: argparse.Namespace) -> int:
+def _save_draft_command(parser: argparse.ArgumentParser, args: argparse.Namespace) -> int:
     if not args.tarball.is_file():
         parser.error(f"{args.tarball} is not a file")
     meta_path = args.metadata or args.tarball.with_name(
@@ -71,7 +71,7 @@ def _submit_command(parser: argparse.ArgumentParser, args: argparse.Namespace) -
             parser.error("a new draft needs --accept-agreement: you certify your contact "
                          "details, accept arXiv's Submittal Agreement for all authors and "
                          "state you are an author")
-    result = submit(args.tarball, meta, draft=args.draft, accept_agreement=args.accept_agreement,
+    result = save_draft(args.tarball, meta, draft=args.draft, accept_agreement=args.accept_agreement,
                     license_key=args.license, base=args.base_url.rstrip("/"),
                     profile=args.profile, headless=args.headless)
     if args.json:
@@ -120,8 +120,8 @@ def main(argv: list[str] | None = None) -> int:
                        help="directory for the tarball (default: current directory)")
     check.add_argument("--skip", default="", help=f"comma-separated steps to skip: {','.join(STEPS)}")
     check.add_argument("--json", action="store_true", help="machine-readable output")
-    sub_p = sub.add_parser("submit", help="fill arXiv's submission form up to the Preview page",
-                           epilog=SUBMIT_EPILOG,
+    sub_p = sub.add_parser("save-draft", help="save an arXiv draft (files, metadata), stopping on Preview",
+                           epilog=SAVE_DRAFT_EPILOG,
                            formatter_class=argparse.RawDescriptionHelpFormatter)
     sub_p.add_argument("tarball", type=Path, help="the <paper>-arxiv.tar.gz that check wrote")
     sub_p.add_argument("--metadata", type=Path,
@@ -142,8 +142,8 @@ def main(argv: list[str] | None = None) -> int:
     sub_p.add_argument("--base-url", default=ARXIV, help=argparse.SUPPRESS)
     sub_p.add_argument("--json", action="store_true", help="machine-readable output")
     args = parser.parse_args(argv)
-    if args.command == "submit":
-        return _submit_command(parser, args)
+    if args.command == "save-draft":
+        return _save_draft_command(parser, args)
 
     src = args.paper
     if not src.is_dir():

@@ -1,5 +1,5 @@
 """A local stand-in for arxiv.org/submit, with the form fields and buttons of the real pages
-(as recorded on 2026-12-21), to test `push-to-arxiv submit` without touching arXiv."""
+(as recorded on 2026-12-21), to test `push-to-arxiv save-draft` without touching arXiv."""
 
 from __future__ import annotations
 
