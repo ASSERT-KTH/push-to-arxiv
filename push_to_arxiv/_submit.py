@@ -1,0 +1,264 @@
+"""`push-to-arxiv submit`: fill arXiv's submission form in a browser, up to the Preview page.
+
+Drives arxiv.org/submit with Playwright in a browser profile of its own, where the user logs
+in once (the command never types a password). It starts a new draft (or reuses one with
+--draft), uploads the tarball, keeps every file arXiv's scan proposes to delete (`check`
+shipped only what LaTeX read), requires arXiv's compilation to succeed, fills the metadata
+from the `<paper>-arxiv-metadata.txt` that `check` writes, adds the cross-lists, and stops on
+the Preview page. It never clicks arXiv's final Submit: that is the author's, after reading
+the preview PDF.
+
+On a new draft, arXiv's first page asks the submitter to certify their contact details,
+accept the Submittal Agreement on behalf of all authors and state that they are an author;
+the command does it only with --accept-agreement, the submitter's explicit consent.
+"""
+
+from __future__ import annotations
+
+import re
+import sys
+import unicodedata
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+from ._finding import Finding
+
+STEP = "submit"
+ARXIV = "https://arxiv.org"
+PROFILE = Path.home() / ".local" / "state" / "push-to-arxiv" / "browser"
+LICENSES = {
+    "cc-by": "creativecommons.org/licenses/by/4.0",
+    "cc-by-sa": "creativecommons.org/licenses/by-sa/4.0",
+    "cc-by-nc-sa": "creativecommons.org/licenses/by-nc-sa/4.0",
+    "cc-by-nc-nd": "creativecommons.org/licenses/by-nc-nd/4.0",
+    "arxiv": "arxiv.org/licenses/nonexclusive-distrib",
+    "cc0": "creativecommons.org/publicdomain/zero",
+}
+# Metadata file label -> arXiv form textarea name.
+FIELDS = {"Title": "title", "Authors": "authors", "Comments": "comments",
+          "Journal-ref": "journal_ref", "DOI": "doi", "Report number": "report_num",
+          "ACM class": "acm_class", "MSC class": "msc_class"}
+
+
+@dataclass
+class Metadata:
+    fields: dict[str, str]  # arXiv form textarea name -> value
+    category: str = ""
+    cross_lists: list[str] = field(default_factory=list)
+
+
+def read_metadata(path: Path) -> Metadata:
+    """Parse the `Label: value` lines and the trailing abstract of a metadata file."""
+    text = path.read_text()
+    m = re.search(r"^Abstract[^\n]*:\n", text, re.MULTILINE)
+    head, abstract = (text[:m.start()], text[m.end():]) if m else (text, "")
+    values: dict[str, str] = {}
+    for line in head.splitlines():
+        if line.startswith("#") or ":" not in line:
+            continue
+        label, value = line.split(":", 1)
+        values[label.strip()] = value.strip()
+    fields = {name: values[label] for label, name in FIELDS.items() if values.get(label)}
+    fields["abstract"] = abstract.strip()
+    cross = [c for c in re.split(r"[,\s]+", values.get("Cross-list categories", "")) if c]
+    return Metadata(fields, values.get("Primary category", ""), cross)
+
+
+@dataclass
+class Result:
+    draft: str = ""
+    preview: str = ""
+    findings: list[Finding] = field(default_factory=list)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {"draft": self.draft or None, "preview": self.preview or None,
+                "findings": [f.to_dict() for f in self.findings]}
+
+
+class Stop(Exception):
+    """A step failed; the draft stays as it is, for the user to look at."""
+
+
+def _err(rule: str, message: str) -> Finding:
+    return Finding(STEP, rule, message)
+
+
+def submit(tarball: Path, meta: Metadata, *, draft: str | None, accept_agreement: bool,
+           license_key: str, base: str = ARXIV, profile: Path = PROFILE, headless: bool = False,
+           login_timeout: float = 600) -> Result:
+    result = Result(draft=draft or "")
+    try:
+        from playwright.sync_api import sync_playwright
+    except ImportError:
+        result.findings.append(_err("tool-missing", "playwright is not installed: "
+                                    "pip install 'push-to-arxiv[submit]' && playwright install chromium"))
+        return result
+    with sync_playwright() as p:
+        profile.mkdir(parents=True, exist_ok=True)
+        ctx = p.chromium.launch_persistent_context(str(profile), headless=headless)
+        page = ctx.pages[0] if ctx.pages else ctx.new_page()
+        page.on("dialog", lambda d: d.accept())  # "Delete all files?" on Add Files
+        _guard_final_submit(page)
+        try:
+            _login(page, base, headless, login_timeout)
+            if draft is None:
+                result.draft = _start(page, base, meta, accept_agreement, license_key)
+            _upload(page, base, result.draft, tarball, fresh=draft is None)
+            result.findings += _review(page)
+            _process(page)
+            _metadata(page, base, result.draft, meta)
+            result.findings += _verify_metadata(page, base, result.draft, meta)
+            result.findings += _cross_lists(page, base, result.draft, meta.cross_lists)
+            result.preview = f"{base}/submit/{result.draft}/preview"
+            page.goto(result.preview)
+        except Stop as e:
+            result.findings.append(_err("stopped", f"{e} (at {page.url})"))
+        finally:
+            ctx.close()
+    return result
+
+
+def _guard_final_submit(page: Any) -> None:
+    """Abort any request that would submit the draft: only the author submits."""
+    def route(r: Any) -> None:
+        req = r.request
+        body = (req.post_data or "") if req.method == "POST" else ""
+        if re.search(r"/submit/\d+/(submit|confirm)\b", req.url) or \
+                (req.url.endswith("/preview") and "submit=Add" not in body and req.method == "POST"):
+            r.abort()
+        else:
+            r.continue_()
+    page.route("**/submit/**", route)
+
+
+def _login(page: Any, base: str, headless: bool, timeout: float) -> None:
+    page.goto(f"{base}/user/")
+    if "/login" not in page.url:
+        return
+    if headless:
+        raise Stop("not logged in to arXiv: run once without --headless and log in")
+    print("push-to-arxiv: log in to arXiv in the browser window; waiting...", file=sys.stderr)
+    page.wait_for_url(lambda u: "/login" not in u, timeout=timeout * 1000)
+
+
+def _start(page: Any, base: str, meta: Metadata, accept: bool, license_key: str) -> str:
+    page.goto(f"{base}/user/create?preflight=1")
+    m = re.search(r"/submit/(\d+)/", page.url)
+    if not m:
+        raise Stop("arXiv did not open a new draft")
+    if not accept:
+        raise Stop(f"draft {m[1]} opened; its first page needs --accept-agreement")
+    archive, _, _ = meta.category.partition(".")
+    page.check("input[name=userinfo]")
+    page.check("input[name=agree_terms_conditions]")
+    page.check("input[name=is_author][value='1']")
+    lic = page.locator(f"input[name=license][value*='{LICENSES[license_key]}']")
+    if lic.count() != 1:
+        raise Stop(f"license {license_key} not offered")
+    lic.check()
+    page.select_option("select[name=archive]", archive)
+    page.wait_for_function(
+        f"[...document.querySelectorAll('select[name=subject_class] option')]"
+        f".some(o => o.value === '{meta.category}')")
+    page.select_option("select[name=subject_class]", meta.category)
+    page.locator("input[type=submit][value=Continue], button:has-text('Continue')").last.click()
+    page.wait_for_url(re.compile(r"/addfiles"))
+    return m[1]
+
+
+def _upload(page: Any, base: str, draft: str, tarball: Path, fresh: bool) -> None:
+    page.goto(f"{base}/submit/{draft}/addfiles")
+    delete_all = page.locator("text=Delete All")
+    if not fresh and delete_all.count():
+        delete_all.first.click()
+        page.wait_for_load_state()
+    page.set_input_files("input[type=file][name=file]", str(tarball))
+    page.locator("input[type=submit][value=Upload], button:has-text('Upload')").first.click()
+    page.wait_for_load_state()
+    if not page.locator("text=File(s) uploaded").count():
+        raise Stop("arXiv did not confirm the upload")
+    page.locator("button:has-text('Check Files'), input[value='Check Files']").first.click()
+    page.wait_for_url(re.compile(r"/reviewfiles"))
+
+
+def _review(page: Any) -> list[Finding]:
+    findings = []
+    missing = page.locator("text=detected").filter(has_text="missing")
+    if missing.count():
+        findings.append(Finding(STEP, "missing-files", re.sub(r"\s+", " ", missing.first
+                                .locator("xpath=..").inner_text()).strip(), severity="warning"))
+    for box in page.locator("input[name=delete_files]:checked").all():
+        box.uncheck()  # `check` shipped only the files LaTeX read: keep them all
+    page.locator("button:has-text('Accept and Continue')").first.click()
+    page.wait_for_url(re.compile(r"/process"), timeout=300_000)
+    return findings
+
+
+def _process(page: Any) -> None:
+    page.wait_for_selector("text=Compilation Summary", timeout=300_000)
+    if "[SUCCEEDED]" not in page.inner_text("body"):
+        raise Stop("arXiv could not compile the source; read its log on the Process page")
+
+
+def _metadata(page: Any, base: str, draft: str, meta: Metadata) -> None:
+    page.goto(f"{base}/submit/{draft}/metadata")
+    for name, value in meta.fields.items():
+        page.fill(f"textarea[name={name}]", value)
+    # arXiv converts accents to TeX and shows the form again for a second save.
+    for _ in range(2):
+        page.locator("input[type=submit][value='Save and Continue']").first.click()
+        page.wait_for_load_state()
+        if "/preview" in page.url:
+            return
+    raise Stop("arXiv refused the metadata: " + _notice(page))
+
+
+# arXiv stores accents in TeX: \"o for ö, \'e for é, ...
+_TEX_ACCENT = re.compile(r"""\\([`'^"~=.uvHc])\{?([A-Za-z])\}?""")
+_COMBINING = {"`": "\u0300", "'": "\u0301", "^": "\u0302", '"': "\u0308", "~": "\u0303",
+              "=": "\u0304", ".": "\u0307", "u": "\u0306", "v": "\u030c", "H": "\u030b",
+              "c": "\u0327"}
+
+
+def canonical(text: str) -> str:
+    """A field as arXiv may store it, reduced to what it means: TeX accents decoded,
+    line endings and runs of whitespace (browsers send CRLF) collapsed."""
+    text = _TEX_ACCENT.sub(lambda m: m[2] + _COMBINING[m[1]], text)
+    return " ".join(unicodedata.normalize("NFC", text).split())
+
+
+def _verify_metadata(page: Any, base: str, draft: str, meta: Metadata) -> list[Finding]:
+    """Read the stored metadata back: every field must mean what the metadata file says."""
+    page.goto(f"{base}/submit/{draft}/metadata")
+    findings = []
+    for name, value in meta.fields.items():
+        stored = page.input_value(f"textarea[name={name}]")
+        if canonical(stored) != canonical(value):
+            findings.append(_err("metadata-mismatch",
+                                 f"{name}: arXiv stored {stored[:80]!r}, expected {value[:80]!r}"))
+    page.goto(f"{base}/submit/{draft}/preview")
+    return findings
+
+
+def _cross_lists(page: Any, base: str, draft: str, cats: list[str]) -> list[Finding]:
+    findings = []
+    for cat in cats:
+        page.goto(f"{base}/submit/{draft}/preview")
+        form = page.locator("form:has(select[name=subject_class])")
+        if not form.count():
+            findings.append(_err("cross-list", f"no cross-list form on Preview: {cat} not added"))
+            continue
+        form.locator("select[name=archive]").select_option(cat.partition(".")[0])
+        page.wait_for_function(
+            f"[...document.querySelectorAll('select[name=subject_class] option')]"
+            f".some(o => o.value === '{cat}')")
+        form.locator("select[name=subject_class]").select_option(cat)
+        form.locator("input[type=submit][value=Add]").click()
+        page.wait_for_load_state()
+    return findings
+
+
+def _notice(page: Any) -> str:
+    box = page.locator(".error, .alert, .warning, [role=alert]")
+    return re.sub(r"\s+", " ", box.first.inner_text()).strip() if box.count() else "no message"

@@ -1,0 +1,153 @@
+"""Tests of `push-to-arxiv submit` against a local fake of arXiv's submission pages."""
+
+from __future__ import annotations
+
+import json
+from collections.abc import Iterator
+from pathlib import Path
+
+import pytest
+
+from push_to_arxiv._submit import canonical, read_metadata
+from push_to_arxiv.cli import main
+
+from .fake_arxiv import State, serve
+
+playwright = pytest.importorskip("playwright.sync_api")
+
+METADATA = """\
+# arXiv submission form fields for paper
+Title: A Study
+Authors: Fabian Meerkötter, Martin Monperrus
+Comments: 3 pages
+License: CC BY 4.0 (widest reuse)
+Primary category: cs.SE
+Cross-list categories: cs.AI
+Journal-ref:
+DOI:
+Abstract (20/1920 characters):
+We study something.
+Over two lines.
+"""
+
+
+@pytest.fixture
+def paper(tmp_path: Path) -> Path:
+    tarball = tmp_path / "paper-arxiv.tar.gz"
+    tarball.write_bytes(b"not really a tarball")
+    (tmp_path / "paper-arxiv-metadata.txt").write_text(METADATA)
+    return tarball
+
+
+@pytest.fixture
+def arxiv() -> Iterator[tuple[State, str]]:
+    state = State()
+    server, url = serve(state)
+    yield state, url
+    server.shutdown()
+
+
+def _submit(capsys: pytest.CaptureFixture[str], tmp: Path, url: str, *args: str) -> tuple[int, dict]:
+    code = main(["submit", *args, "--headless", "--json", "--base-url", url,
+                 "--profile", str(tmp / "profile")])
+    return code, json.loads(capsys.readouterr().out)
+
+
+def test_read_metadata(paper: Path) -> None:
+    meta = read_metadata(paper.with_name("paper-arxiv-metadata.txt"))
+    assert meta.fields == {"title": "A Study", "authors": "Fabian Meerkötter, Martin Monperrus",
+                           "comments": "3 pages",
+                           "abstract": "We study something.\nOver two lines."}
+    assert (meta.category, meta.cross_lists) == ("cs.SE", ["cs.AI"])
+
+
+def test_new_draft_stops_on_preview(paper: Path, arxiv: tuple[State, str],
+                                    capsys: pytest.CaptureFixture[str]) -> None:
+    state, url = arxiv
+    code, out = _submit(capsys, paper.parent, url, str(paper), "--accept-agreement")
+    assert code == 0, out
+    assert out["draft"] == "42" and out["preview"].endswith("/submit/42/preview")
+    assert [f["rule"] for f in out["findings"]] == ["missing-files"]  # a warning
+    assert state.start["userinfo"] == ["1"] and state.start["agree_terms_conditions"] == ["1"]
+    assert state.start["is_author"] == ["1"]
+    assert state.start["license"] == ["http://creativecommons.org/licenses/by/4.0/"]
+    assert state.start["subject_class"] == ["cs.SE"]
+    assert state.files == ["paper-arxiv.tar.gz"]
+    assert state.deleted == []  # arXiv's deletion proposal declined
+    assert state.metadata_saves == 2  # saved again after the accent conversion
+    assert canonical(state.metadata["abstract"]) == "We study something. Over two lines."
+    assert state.cross_lists == ["cs.AI"]
+    assert not state.submitted
+
+
+def test_reused_draft_replaces_files(paper: Path, arxiv: tuple[State, str],
+                                     capsys: pytest.CaptureFixture[str]) -> None:
+    state, url = arxiv
+    state.files = ["old.tar.gz"]
+    code, out = _submit(capsys, paper.parent, url, str(paper), "--draft", "42", "--cross-list", "")
+    assert code == 0, out
+    assert state.start == {}  # the agreement page is not visited
+    assert state.files == ["paper-arxiv.tar.gz"]
+    assert state.cross_lists == [] and not state.submitted
+
+
+def test_compile_failure_stops(paper: Path, arxiv: tuple[State, str],
+                               capsys: pytest.CaptureFixture[str]) -> None:
+    state, url = arxiv
+    state.compile_ok = False
+    code, out = _submit(capsys, paper.parent, url, str(paper), "--accept-agreement")
+    assert code == 1
+    assert out["preview"] is None and "compile" in out["findings"][-1]["message"]
+    assert state.metadata == {}
+
+
+def test_logged_out_headless_stops(paper: Path, arxiv: tuple[State, str],
+                                   capsys: pytest.CaptureFixture[str]) -> None:
+    state, url = arxiv
+    state.logged_in = False
+    code, out = _submit(capsys, paper.parent, url, str(paper), "--accept-agreement")
+    assert code == 1 and "log in" in out["findings"][0]["message"]
+    assert state.start == {}
+
+
+def test_new_draft_needs_consent(paper: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    with pytest.raises(SystemExit) as e:
+        main(["submit", str(paper), "--base-url", "http://127.0.0.1:9"])
+    assert e.value.code == 2
+    assert "--accept-agreement" in capsys.readouterr().err
+
+
+def test_guard_blocks_final_submit(arxiv: tuple[State, str]) -> None:
+    from push_to_arxiv._submit import _guard_final_submit
+
+    state, url = arxiv
+    with playwright.sync_playwright() as p:
+        browser = p.chromium.launch()
+        page = browser.new_page()
+        page.goto(f"{url}/submit/42/preview")
+        page.select_option("select[name=archive]", "cs")
+        page.select_option("select[name=subject_class]", "cs.AI")
+        _guard_final_submit(page)
+        page.click("input[value=Add]")  # a cross-list still goes through
+        page.wait_for_load_state()
+        page.click("input[value=Submit]")
+        page.wait_for_timeout(500)
+        browser.close()
+    assert state.cross_lists == ["cs.AI"]
+    assert not state.submitted
+
+
+def test_canonical() -> None:
+    assert canonical('Fabian Meerk\\"otter,\r\n  M') == canonical("Fabian Meerkötter, M")
+    assert canonical("Meerk\\'{e}") == "Meerké"
+    assert canonical("Meerkotter") != canonical("Meerkötter")
+
+
+def test_corrupted_metadata_is_reported(paper: Path, arxiv: tuple[State, str],
+                                        capsys: pytest.CaptureFixture[str]) -> None:
+    state, url = arxiv
+    state.corrupt = "abstract"
+    code, out = _submit(capsys, paper.parent, url, str(paper), "--accept-agreement")
+    assert code == 1
+    assert [f["rule"] for f in out["findings"] if f["severity"] == "error"] == ["metadata-mismatch"]
+    assert not state.submitted

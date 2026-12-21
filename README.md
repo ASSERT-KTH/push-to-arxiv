@@ -42,6 +42,33 @@ html: dist/paper-html
 
 Exit status: 0 no error finding, 1 error findings, 2 usage error.
 
+## Submitting
+
+```sh
+uv pip install -e '.[submit]' && playwright install chromium     # once
+push-to-arxiv submit dist/paper-arxiv.tar.gz --category cs.SE --accept-agreement
+push-to-arxiv submit dist/paper-arxiv.tar.gz --draft 8566659     # replace a draft's files
+```
+
+`submit` fills arxiv.org/submit in a browser and stops on the Preview page; it never
+clicks Submit (a request guard blocks it too): you open the preview PDF and submit. It
+uses a browser profile of its own (`~/.local/state/push-to-arxiv/browser`): the first run
+opens a window where you log in; the command never types a password, and `--headless`
+needs a profile already logged in. Steps: start a draft (or reuse `--draft N`, whose files
+are deleted and replaced), upload the tarball, decline every deletion arXiv's file scan
+proposes (`check` ships only what LaTeX read), require the compilation to succeed, fill
+title, authors, abstract, comments, journal-ref and DOI from the metadata file (saving
+twice when arXiv converts accents to TeX), read every field back and report a
+`metadata-mismatch` error unless it means the same (only TeX accents, line endings and
+whitespace may differ), and add the cross-lists. The category and
+cross-lists come from the metadata file's `Primary category` and `Cross-list categories`
+lines, or `--category` and `--cross-list`. The license defaults to CC BY 4.0 (`--license`).
+
+On a new draft, arXiv's first page makes the submitter certify their contact details,
+accept the Submittal Agreement on behalf of all authors, and state that they are an
+author. `submit` does it only with `--accept-agreement`; an agent passes it only after the
+author said yes.
+
 ## Outputs
 
 - `<paper>-arxiv.tar.gz`: the cleaned source to upload.

@@ -1,4 +1,4 @@
-"""Command-line entry point: `push-to-arxiv check PAPER_DIR`."""
+"""Command-line entry points: `push-to-arxiv check PAPER_DIR` and `push-to-arxiv submit TARBALL`."""
 
 from __future__ import annotations
 
@@ -12,6 +12,7 @@ from pathlib import Path
 from ._context import Context
 from ._finding import Finding
 from ._pipeline import STEPS
+from ._submit import ARXIV, LICENSES, PROFILE, read_metadata, submit
 
 EPILOG = """\
 steps, in order:
@@ -33,6 +34,56 @@ output: one `file:line: severity: step/rule: message` per finding, then one
 {"tarball": path|null, "outputs": {name: path}, "findings": [...]}.
 exit status: 0 no error finding, 1 error findings, 2 usage error.
 """
+
+
+SUBMIT_EPILOG = """\
+Logs in through a browser profile of its own (~/.local/state/push-to-arxiv/browser): the
+first run opens a window where you log in; the command never types a password. It uploads
+the tarball, keeps every file, requires arXiv's compilation to succeed, fills the metadata
+and cross-lists, and stops on the Preview page. It never clicks Submit: open the preview PDF
+and submit yourself.
+
+output: `draft: N`, `preview: URL` and one line per finding. --json prints
+{"draft": N|null, "preview": URL|null, "findings": [...]}.
+exit status: 0 stopped on Preview, 1 stopped earlier (see findings), 2 usage error.
+"""
+
+
+def _submit_command(parser: argparse.ArgumentParser, args: argparse.Namespace) -> int:
+    if not args.tarball.is_file():
+        parser.error(f"{args.tarball} is not a file")
+    meta_path = args.metadata or args.tarball.with_name(
+        args.tarball.name.removesuffix(".tar.gz") + "-metadata.txt")
+    if not meta_path.is_file():
+        parser.error(f"no metadata file {meta_path}; pass --metadata")
+    meta = read_metadata(meta_path)
+    if args.category:
+        meta.category = args.category
+    if args.cross_list is not None:
+        meta.cross_lists = [c for c in args.cross_list.split(",") if c]
+    missing = [f for f in ("title", "authors", "abstract") if not meta.fields.get(f)]
+    if missing:
+        parser.error(f"{meta_path} has no {', '.join(missing)}")
+    if args.draft is None:
+        if not re.fullmatch(r"[a-z-]+(\.[A-Za-z-]+)?", meta.category or ""):
+            parser.error("a new draft needs a primary category: --category, e.g. cs.SE")
+        if not args.accept_agreement:
+            parser.error("a new draft needs --accept-agreement: you certify your contact "
+                         "details, accept arXiv's Submittal Agreement for all authors and "
+                         "state you are an author")
+    result = submit(args.tarball, meta, draft=args.draft, accept_agreement=args.accept_agreement,
+                    license_key=args.license, base=args.base_url.rstrip("/"),
+                    profile=args.profile, headless=args.headless)
+    if args.json:
+        print(json.dumps(result.to_dict(), indent=1))
+    else:
+        if result.draft:
+            print(f"draft: {result.draft}")
+        if result.preview:
+            print(f"preview: {result.preview}")
+        for f in result.findings:
+            print(f)
+    return 1 if any(f.severity == "error" for f in result.findings) else 0
 
 
 def find_main(src: Path) -> str | None:
@@ -69,7 +120,30 @@ def main(argv: list[str] | None = None) -> int:
                        help="directory for the tarball (default: current directory)")
     check.add_argument("--skip", default="", help=f"comma-separated steps to skip: {','.join(STEPS)}")
     check.add_argument("--json", action="store_true", help="machine-readable output")
+    sub_p = sub.add_parser("submit", help="fill arXiv's submission form up to the Preview page",
+                           epilog=SUBMIT_EPILOG,
+                           formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub_p.add_argument("tarball", type=Path, help="the <paper>-arxiv.tar.gz that check wrote")
+    sub_p.add_argument("--metadata", type=Path,
+                       help="form fields (default: the <paper>-arxiv-metadata.txt beside the tarball)")
+    sub_p.add_argument("--category", help="primary category, e.g. cs.SE "
+                       "(default: the metadata file's `Primary category`)")
+    sub_p.add_argument("--cross-list", default=None,
+                       help="comma-separated cross-list categories (default: the metadata file's)")
+    sub_p.add_argument("--license", default="cc-by", choices=sorted(LICENSES))
+    sub_p.add_argument("--draft", help="reuse this draft (its number in /submit/<n>/): replace "
+                       "its files and metadata")
+    sub_p.add_argument("--accept-agreement", action="store_true",
+                       help="on a new draft, certify your contact details, accept arXiv's "
+                       "Submittal Agreement for all authors and state you are an author")
+    sub_p.add_argument("--headless", action="store_true",
+                       help="no browser window (needs a profile already logged in)")
+    sub_p.add_argument("--profile", type=Path, default=PROFILE, help=argparse.SUPPRESS)
+    sub_p.add_argument("--base-url", default=ARXIV, help=argparse.SUPPRESS)
+    sub_p.add_argument("--json", action="store_true", help="machine-readable output")
     args = parser.parse_args(argv)
+    if args.command == "submit":
+        return _submit_command(parser, args)
 
     src = args.paper
     if not src.is_dir():
