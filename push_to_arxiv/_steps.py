@@ -94,11 +94,18 @@ def step_clean(ctx: Context) -> list[Finding]:
         if p.suffix in {".pdf", ".log", ".aux", ".fls", ".fdb_latexmk", ".blg", ".out"} \
                 and p.stem == Path(ctx.main).stem:
             p.unlink()
-    # The cleaner keeps every .tex; drop those the build never read.
+    # The cleaner keeps notes, scripts, Makefiles and unread .tex: ship only what LaTeX
+    # read, plus the .bbl (arXiv runs no bibtex) and arXiv's 00README.
     used = _recorded_inputs(ctx)
-    for p in list(ctx.clean_dir.rglob("*.tex")):
-        if used is not None and str(p.relative_to(ctx.clean_dir)) not in used:
-            p.unlink()
+    if used is not None:
+        bbl = str(Path(ctx.main).with_suffix(".bbl"))
+        for p in list(ctx.clean_dir.rglob("*")):
+            rel = str(p.relative_to(ctx.clean_dir))
+            if p.is_file() and rel not in used and rel != bbl and not p.name.startswith("00README"):
+                p.unlink()
+        for d in sorted((d for d in ctx.clean_dir.rglob("*") if d.is_dir()), reverse=True):
+            if not any(d.iterdir()):
+                d.rmdir()
     ctx.tex_files = sorted(str(p.relative_to(ctx.clean_dir)) for p in ctx.clean_dir.rglob("*.tex"))
     findings = []
     if _BIB_COMMAND.search((ctx.src / ctx.main).read_text(errors="replace")) and not any(
