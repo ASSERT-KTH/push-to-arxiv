@@ -27,6 +27,7 @@ _UNDEFINED = re.compile(
 )
 _TEX_ERROR = re.compile(r"^! (.*)$", re.MULTILINE)
 _BIB_COMMAND = re.compile(r"\\(?:bibliography|addbibresource)\{([^}]*)\}")
+_BST_COMMAND = re.compile(r"^[^%\n]*\\bibliographystyle\{([^}]*)\}", re.MULTILINE)
 
 
 def _log_findings(step: str, log: Path, main: str) -> list[Finding]:
@@ -95,13 +96,17 @@ def step_clean(ctx: Context) -> list[Finding]:
                 and p.stem == Path(ctx.main).stem:
             p.unlink()
     # The cleaner keeps notes, scripts, Makefiles and unread .tex: ship only what LaTeX
-    # read, plus the .bbl (arXiv runs no bibtex) and arXiv's 00README.
+    # read, plus the .bbl (arXiv runs no bibtex), the local .bst \bibliographystyle names
+    # (arXiv's file scan reports it missing otherwise) and arXiv's 00README.
     used = _recorded_inputs(ctx)
     if used is not None:
-        bbl = str(Path(ctx.main).with_suffix(".bbl"))
+        keep = {str(Path(ctx.main).with_suffix(".bbl"))}
+        main_src = (ctx.src / ctx.main).read_text(errors="replace")
+        keep |= {f"{s.strip()}.bst" for m in _BST_COMMAND.finditer(main_src) for s in m[1].split(",")}
         for p in list(ctx.clean_dir.rglob("*")):
             rel = str(p.relative_to(ctx.clean_dir))
-            if p.is_file() and rel not in used and rel != bbl and not p.name.startswith("00README"):
+            if p.is_file() and rel not in used and rel not in keep \
+                    and not p.name.startswith("00README"):
                 p.unlink()
         for d in sorted((d for d in ctx.clean_dir.rglob("*") if d.is_dir()), reverse=True):
             if not any(d.iterdir()):

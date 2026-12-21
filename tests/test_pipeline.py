@@ -35,7 +35,7 @@ def test_fixture_paper_end_to_end(tmp_path: Path, capsys: pytest.CaptureFixture[
     with tarfile.open(out["tarball"]) as tar:
         names = set(tar.getnames())
         main_tex = tar.extractfile("main.tex").read().decode()  # type: ignore[union-attr]
-    assert names == {"main.tex", "body.tex", "main.bbl"}  # unused.tex, ref.bib and NOTES.md dropped
+    assert names == {"main.tex", "body.tex", "main.bbl", "localplain.bst"}  # unused.tex, ref.bib, NOTES.md dropped
     assert "SECRET" not in main_tex
     assert "\\todo" not in main_tex
 

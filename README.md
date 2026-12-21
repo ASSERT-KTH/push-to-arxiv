@@ -58,7 +58,7 @@ Exit status: 0 no error finding, 1 error findings, 2 usage error.
 2. `clean`: Google's [arxiv_latex_cleaner](https://github.com/google-research/arxiv-latex-cleaner)
    removes comments, `\todo`, `\pdfcomment`, `.bib` files, agent files (`CLAUDE.md`, ...)
    and unused figures; then every file LaTeX never read (unused `.tex`, notes,
-   scripts, Makefiles) is dropped, except the `.bbl` and arXiv's `00README`.
+   scripts, Makefiles) is dropped, except the `.bbl`, the local `.bst` and arXiv's `00README`.
 3. `verify`: two `pdflatex` runs on the cleaned tree, no bibtex, as arXiv does;
    reports only what cleaning broke.
 4. `package`: `<paper>-arxiv.tar.gz`; checks arXiv's 50 MB limit and file names.
