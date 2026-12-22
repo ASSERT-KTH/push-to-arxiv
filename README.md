@@ -73,10 +73,11 @@ author said yes.
 `--replace ID` makes a new version of an announced paper: it follows the paper's Replace icon
 on your arXiv user page, deletes the files of the previous version, uploads the archive and
 appends `--comments`, the reason of the new version, to the paper's comments. The other fields
-stay as arXiv has them, unless `--metadata` gives new ones. `--draft N` resumes a replacement
+stay as arXiv has them, unless `--metadata` gives new ones. The license stays the one arXiv
+preselects, unless `--license` is given. `--draft N` resumes a replacement
 already started. arXiv shows the icon only to the paper's owners: a coauthor who did not submit
 the paper first [claims ownership](https://arxiv.org/auth/need-paper-password) with its paper
-password. The replacement is tested on a local fake, not yet on arXiv's own pages.
+password.
 
 ## Outputs
 

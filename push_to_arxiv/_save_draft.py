@@ -31,6 +31,8 @@ from ._finding import Finding
 STEP = "save-draft"
 ARXIV = "https://arxiv.org"
 PROFILE = Path.home() / ".local" / "state" / "push-to-arxiv" / "browser"
+# arXiv scans and compiles while the click waits for its response: "up to 6 minutes", it says.
+SLOW = 370_000
 LICENSES = {
     "cc-by": "creativecommons.org/licenses/by/4.0",
     "cc-by-sa": "creativecommons.org/licenses/by-sa/4.0",
@@ -90,7 +92,7 @@ def _err(rule: str, message: str) -> Finding:
 
 
 def save_draft(tarball: Path, meta: Metadata, *, draft: str | None, accept_agreement: bool,
-           license_key: str, replace: str | None = None, base: str = ARXIV, profile: Path = PROFILE, headless: bool = False,
+           license_key: str | None, replace: str | None = None, base: str = ARXIV, profile: Path = PROFILE, headless: bool = False,
            login_timeout: float = 600) -> Result:
     result = Result(draft=draft or "")
     try:
@@ -109,9 +111,12 @@ def save_draft(tarball: Path, meta: Metadata, *, draft: str | None, accept_agree
         try:
             _login(page, base, headless, login_timeout)
             if draft is None and replace:
-                result.draft = _start_replacement(page, base, replace, accept_agreement, license_key)
+                result.draft = _start_replacement(page, base, replace, meta, accept_agreement,
+                                                  license_key)
             elif draft is None:
                 result.draft = _start(page, base, meta, accept_agreement, license_key)
+            else:
+                _resume(page, base, result.draft, meta, accept_agreement, license_key)
             _upload(page, base, result.draft, tarball, fresh=draft is None and not replace)
             result.findings += _review(page)
             _process(page)
@@ -120,6 +125,9 @@ def save_draft(tarball: Path, meta: Metadata, *, draft: str | None, accept_agree
             result.findings += _cross_lists(page, base, result.draft, meta.cross_lists)
             result.preview = f"{base}/submit/{result.draft}/preview"
             page.goto(result.preview)
+            if not page.url.endswith("/preview"):
+                result.preview = ""
+                raise Stop("arXiv does not show the Preview page: an earlier step is incomplete")
         except Stop as e:
             result.findings.append(_err("stopped", f"{e} (at {page.url})"))
         except PlaywrightError as e:  # window closed, timeout, page changed under us
@@ -156,43 +164,23 @@ def _login(page: Any, base: str, headless: bool, timeout: float) -> None:
     page.wait_for_url(lambda u: "/login" not in u, timeout=timeout * 1000)
 
 
-def _start(page: Any, base: str, meta: Metadata, accept: bool, license_key: str) -> str:
+def _start(page: Any, base: str, meta: Metadata, accept: bool, license_key: str | None) -> str:
     page.goto(f"{base}/user/create?preflight=1")
     m = re.search(r"/submit/(\d+)/", page.url)
     if not m:
         raise Stop("arXiv did not open a new draft")
-    if not accept:
-        raise Stop(f"draft {m[1]} opened; its first page needs --accept-agreement")
-    archive, _, _ = meta.category.partition(".")
-    _agree(page, license_key)
-    page.select_option("select[name=archive]", archive)
-    page.wait_for_function(
-        f"[...document.querySelectorAll('select[name=subject_class] option')]"
-        f".some(o => o.value === '{meta.category}')")
-    page.select_option("select[name=subject_class]", meta.category)
-    _continue(page)
+    _first_page(page, m[1], meta, accept, license_key)
     return m[1]
 
 
-def _agree(page: Any, license_key: str) -> None:
-    page.check("input[name=userinfo]")
-    page.check("input[name=agree_terms_conditions]")
-    page.check("input[name=is_author][value='1']")
-    lic = page.locator(f"input[name=license][value*='{LICENSES[license_key]}']")
-    if lic.count() != 1:
-        raise Stop(f"license {license_key} not offered")
-    lic.check()
-
-
-def _continue(page: Any) -> None:
-    page.locator("input[type=submit][value=Continue], button:has-text('Continue')").last.click()
-    page.wait_for_url(re.compile(r"/addfiles"))
-
-
-def _start_replacement(page: Any, base: str, paper: str, accept: bool, license_key: str) -> str:
+def _start_replacement(page: Any, base: str, paper: str, meta: Metadata, accept: bool,
+                       license_key: str | None) -> str:
     """Follow the Replace link of `paper` on the user page. The category is the paper's."""
     page.goto(f"{base}/user/")
     row = page.locator("tr", has=page.get_by_text(re.compile(rf"(?<!\d){re.escape(paper)}(?!\d)")))
+    for link in row.locator("a[href*='/resume']").all():  # arXiv keeps one draft per replacement
+        if m := re.search(r"/submit/(\d+)/resume", link.get_attribute("href") or ""):
+            raise Stop(f"a replacement of {paper} is already started: rerun with --draft {m[1]}")
     links = row.locator("a[href*='replace' i], a[title*='replace' i], a:has(img[alt*='replace' i])")
     hrefs = {link.evaluate("a => a.href") for link in links.all()}
     if len(hrefs) != 1:
@@ -203,27 +191,79 @@ def _start_replacement(page: Any, base: str, paper: str, accept: bool, license_k
     m = re.search(r"/submit/(\d+)(/|$)", page.url)
     if not m:
         raise Stop(f"arXiv did not open a replacement draft of {paper}")
-    if page.locator("input[name=agree_terms_conditions]").count():
-        if not accept:
-            raise Stop(f"draft {m[1]} opened; its first page needs --accept-agreement")
-        _agree(page, license_key)
-        _continue(page)
+    _first_page(page, m[1], meta, accept, license_key)
     return m[1]
+
+
+def _resume(page: Any, base: str, draft: str, meta: Metadata, accept: bool,
+            license_key: str | None) -> None:
+    """arXiv sends a draft whose first page is not complete back to it."""
+    page.goto(f"{base}/submit/{draft}/addfiles")
+    if re.search(r"/start\b", page.url):
+        _first_page(page, draft, meta, accept, license_key)
+
+
+def _first_page(page: Any, draft: str, meta: Metadata, accept: bool,
+                license_key: str | None) -> None:
+    """Contact details, agreement, license and, on a new paper only, authorship and category."""
+    if not accept:
+        raise Stop(f"draft {draft} opened; its first page needs --accept-agreement")
+    page.check("input[name=userinfo]")
+    _agree(page)
+    if page.locator("input[name=is_author]").count():
+        page.check("input[name=is_author][value='1']")
+    if license_key:
+        lic = page.locator(f"input[name=license][value*='{LICENSES[license_key]}']")
+        if lic.count() != 1:
+            raise Stop(f"license {license_key} not offered")
+        lic.check()
+    elif not page.locator("input[name=license]:checked").count():
+        raise Stop("arXiv preselects no license: pass --license")
+    if page.locator("select[name=archive]").count():
+        if not meta.category:
+            raise Stop("arXiv asks for the primary category: pass --category")
+        page.select_option("select[name=archive]", meta.category.partition(".")[0])
+        page.wait_for_function(
+            f"[...document.querySelectorAll('select[name=subject_class] option')]"
+            f".some(o => o.value === '{meta.category}')")
+        page.select_option("select[name=subject_class]", meta.category)
+    page.locator("input[type=submit][value=Continue], button:has-text('Continue')").last.click()
+    page.wait_for_url(re.compile(r"/addfiles"))
+
+
+def _agree(page: Any) -> None:
+    """Accept the Submittal Agreement as a reader does: ticking its box opens the text, whose
+    Accept button works once the text is scrolled to its end and ticks the box."""
+    box = page.locator("input[name=agree_terms_conditions]")
+    if box.is_checked():  # a click on a ticked box submits arXiv's form
+        return
+    box.click()
+    if not box.is_checked():
+        page.locator("#modal-1-content").evaluate("e => e.scrollTo(0, e.scrollHeight)")
+        page.locator("#accept-terms:enabled").click()
+    if not box.is_checked():
+        raise Stop("arXiv did not record the acceptance of its Submittal Agreement")
 
 
 def _upload(page: Any, base: str, draft: str, tarball: Path, fresh: bool) -> None:
     page.goto(f"{base}/submit/{draft}/addfiles")
-    delete_all = page.locator("text=Delete All")
+    # The page always holds a hidden confirmation dialog; its opener shows only with files.
+    # A replacement starts without files: "Bring files forward" stays unused.
+    delete_all = page.locator("#delete-all-files-button")
     if not fresh and delete_all.count():
-        delete_all.first.click()
-        page.wait_for_load_state()
+        delete_all.click()
+        with page.expect_navigation():
+            page.locator("#confirm-delete-all-files-button").click()
+        if delete_all.count():
+            raise Stop("arXiv did not delete the draft's files")
     page.set_input_files("input[type=file][name=file]", str(tarball))
     page.locator("input[type=submit][value=Upload], button:has-text('Upload')").first.click()
     page.wait_for_load_state()
     if not page.locator("text=File(s) uploaded").count():
         raise Stop("arXiv did not confirm the upload")
-    page.locator("button:has-text('Check Files'), input[value='Check Files']").first.click()
-    page.wait_for_url(re.compile(r"/reviewfiles"))
+    page.locator("button:has-text('Check Files'), input[value='Check Files']").first.click(
+        timeout=SLOW)
+    page.wait_for_url(re.compile(r"/reviewfiles"), timeout=SLOW)
 
 
 def _review(page: Any) -> list[Finding]:
@@ -234,13 +274,13 @@ def _review(page: Any) -> list[Finding]:
                                 .locator("xpath=..").inner_text()).strip(), severity="warning"))
     for box in page.locator("input[name=delete_files]:checked").all():
         box.uncheck()  # `check` shipped only the files LaTeX read: keep them all
-    page.locator("button:has-text('Accept and Continue')").first.click()
-    page.wait_for_url(re.compile(r"/process"), timeout=300_000)
+    page.locator("button:has-text('Accept and Continue')").first.click(timeout=SLOW)
+    page.wait_for_url(re.compile(r"/process"), timeout=SLOW)
     return findings
 
 
 def _process(page: Any) -> None:
-    page.wait_for_selector("text=Compilation Summary", timeout=300_000)
+    page.wait_for_selector("text=Compilation Summary", timeout=SLOW)
     if "[SUCCEEDED]" not in page.inner_text("body"):
         raise Stop("arXiv could not compile the source; read its log on the Process page")
 
@@ -254,6 +294,10 @@ def _metadata(page: Any, base: str, draft: str, meta: Metadata) -> None:
         meta.fields["comments"] = old
     for name, value in meta.fields.items():
         page.fill(f"textarea[name={name}]", value)
+    _save_metadata(page)
+
+
+def _save_metadata(page: Any) -> None:
     # arXiv converts accents to TeX and shows the form again for a second save.
     for _ in range(2):
         page.locator("input[type=submit][value='Save and Continue']").first.click()
@@ -286,7 +330,7 @@ def _verify_metadata(page: Any, base: str, draft: str, meta: Metadata) -> list[F
         if canonical(stored) != canonical(value):
             findings.append(_err("metadata-mismatch",
                                  f"{name}: arXiv stored {stored[:80]!r}, expected {value[:80]!r}"))
-    page.goto(f"{base}/submit/{draft}/preview")
+    _save_metadata(page)  # opening the form un-completes its step: Preview would lead back to it
     return findings
 
 

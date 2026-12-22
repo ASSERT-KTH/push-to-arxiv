@@ -92,7 +92,7 @@ def _save_draft_command(parser: argparse.ArgumentParser, args: argparse.Namespac
                          "details, accept arXiv's Submittal Agreement for all authors and "
                          "state you are an author")
     result = save_draft(args.tarball, meta, draft=args.draft, accept_agreement=args.accept_agreement,
-                    license_key=args.license, replace=args.replace, base=args.base_url.rstrip("/"),
+                    license_key=args.license or (None if args.replace else "cc-by"), replace=args.replace, base=args.base_url.rstrip("/"),
                     profile=args.profile, headless=args.headless)
     if args.json:
         print(json.dumps(result.to_dict(), indent=1))
@@ -150,7 +150,8 @@ def main(argv: list[str] | None = None) -> int:
                        "(default: the metadata file's `Primary category`)")
     sub_p.add_argument("--cross-list", default=None,
                        help="comma-separated cross-list categories (default: the metadata file's)")
-    sub_p.add_argument("--license", default="cc-by", choices=sorted(LICENSES))
+    sub_p.add_argument("--license", choices=sorted(LICENSES),
+                       help="default: cc-by; with --replace, the license arXiv preselects")
     sub_p.add_argument("--draft", help="reuse this draft (its number in /submit/<n>/): replace "
                        "its files and metadata")
     sub_p.add_argument("--replace", metavar="ID",

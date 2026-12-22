@@ -29,6 +29,9 @@ class State:
         self.corrupt = ""  # a field the fake stores wrongly
         self.owned = ["2607.24888", "2607.24889"]  # announced papers of the user
         self.replaced = ""
+        self.started = False  # the first page is complete
+        self.metadata_done = False  # as on arXiv, opening the form un-completes its step
+        self.preview_broken = False
 
 
 def _select(name: str, options: list[str]) -> str:
@@ -44,6 +47,23 @@ document.querySelectorAll('select[name=archive]').forEach(a => a.addEventListene
     (S[a.value] || []).map(v => `<option value="${v}">${v}</option>`).join('');
 }));
 </script>""".replace("SUBJECTS_JSON", json.dumps(SUBJECTS))
+
+
+# As arXiv's terms_conditions.js: the box opens the agreement, whose button ticks it.
+AGREEMENT = """<div id="modal-1" style="display:none; position:fixed; top:0; background:white">
+<div id="modal-1-content" style="height:100px; overflow:auto"><p style="height:900px">Terms</p></div>
+<button id="accept-terms" disabled>Accept</button></div><script>
+const box = document.querySelector('[name=agree_terms_conditions]');
+const modal = document.getElementById('modal-1'), text = document.getElementById('modal-1-content');
+const ok = document.getElementById('accept-terms');
+box.addEventListener('click', () => {
+  if (box.checked) { box.checked = false; modal.style.display = 'block'; } else box.form.submit();
+});
+text.addEventListener('scroll', () => {
+  ok.disabled = text.scrollTop + text.clientHeight + 2 < text.scrollHeight;
+});
+ok.addEventListener('click', () => { box.checked = true; modal.style.display = 'none'; });
+</script>"""
 
 
 def make_handler(state: State) -> type[BaseHTTPRequestHandler]:
@@ -68,35 +88,46 @@ def make_handler(state: State) -> type[BaseHTTPRequestHandler]:
             path = urllib.parse.urlparse(self.path).path
             if path == "/user/":
                 if state.logged_in:
-                    # The Replace icon is documented (info.arxiv.org/help/replace); the markup
-                    # and the link's URL are guesses, never compared with the real page.
                     rows = "".join(
-                        f"<tr><td><a href='/abs/{p}'>{p}</a></td><td><a href='/replace/{p}'>"
-                        "<img alt='replace icon'></a></td></tr>" for p in state.owned)
+                        f"<tr><td><a href='/abs/{p}'>{p}</a></td><td><a href='/user/{i}/replace' "
+                        "title='Replace'><img alt='replace icon'></a></td></tr>"
+                        for i, p in enumerate(state.owned))
+                    if state.replaced:
+                        rows += (f"<tr><td>submit/42</td><td>Replacement of {state.replaced}</td><td>"
+                                 "<a href='/submit/42/resume' title='Update'>u</a></td></tr>")
                     return self._send(PAGE.format(f"<table>{rows}</table>"))
                 return self._redirect("/login?next_page=/user/")
             if path == "/login":
                 return self._send(PAGE.format("Log-in to arXiv.org"))
             if path == "/user/create":
                 return self._redirect("/submit/42/start")
-            if path.startswith("/replace/"):
-                state.replaced = path.removeprefix("/replace/")
+            if m := re.fullmatch(r"/user/(\d+)/replace", path):
+                state.replaced = state.owned[int(m[1])]
                 return self._redirect("/submit/42/start")
             step = path.rsplit("/", 1)[-1]
+            if step != "start" and not state.started:
+                return self._redirect("/submit/42/start")
+            if step == "metadata":
+                state.metadata_done = False
+            if step == "preview" and (not state.metadata_done or state.preview_broken):
+                return self._redirect("/submit/42/" + ("process" if state.preview_broken else "metadata"))
             return self._send(PAGE.format(getattr(self, f"page_{step}")()))
 
         def page_start(self) -> str:
-            lic = "".join(f"<input type='radio' name='license' value='{v}'>" for v in [
-                "http://creativecommons.org/licenses/by/4.0/",
-                "http://arxiv.org/licenses/nonexclusive-distrib/1.0/"])
+            kept = "http://arxiv.org/licenses/nonexclusive-distrib/1.0/"  # the paper's license
+            lic = "".join(
+                f"<input type='radio' name='license' value='{v}'"
+                f"{' checked' if state.replaced and v == kept else ''}>"
+                for v in ["http://creativecommons.org/licenses/by/4.0/", kept])
             return ("<form method='post' action='/submit/42/start'>"
                     "<input type='checkbox' name='userinfo' value='1'>"
                     "<input type='checkbox' name='agree_terms_conditions' value='1'>"
-                    "<input type='radio' name='is_author' value='0' checked>"
-                    "<input type='radio' name='is_author' value='1'>"
-                    "<input type='radio' name='is_author' value='2'>" + lic
-                    + _select("archive", list(SUBJECTS)) + _select("subject_class", [])
-                    + "<input type='submit' value='Continue'></form>" + SUBJECT_JS)
+                    + ("" if state.replaced else
+                       "<input type='radio' name='is_author' value='0' checked>"
+                       "<input type='radio' name='is_author' value='1'>"
+                       "<input type='radio' name='is_author' value='2'>"
+                       + _select("archive", list(SUBJECTS)) + _select("subject_class", []))
+                    + lic + "<input type='submit' value='Continue'></form>" + AGREEMENT + SUBJECT_JS)
 
         def page_addfiles(self) -> str:
             listing = "".join(f"<tr><td>{html.escape(f)}</td></tr>" for f in state.files)
@@ -104,9 +135,12 @@ def make_handler(state: State) -> type[BaseHTTPRequestHandler]:
             return (done + "<form method='post' enctype='multipart/form-data' "
                     "action='/submit/42/addfiles'><input type='file' name='file'>"
                     "<input type='submit' value='Upload'></form>"
-                    "<form method='post' action='/submit/42/deleteall' "
-                    "onsubmit=\"return confirm('Delete all files?')\">"
-                    "<button>Delete All</button></form>"
+                    + ("<button id='delete-all-files-button' onclick=\"document.getElementById("
+                       "'dialog').style.display='block'\">Delete all files</button>"
+                       if state.files else "")
+                    + "<form id='dialog' style='display:none' method='post' "
+                    "action='/submit/42/deleteall'>"
+                    "<button id='confirm-delete-all-files-button'>Delete All</button></form>"
                     f"<table>{listing}</table><form method='post' action='/submit/42/checkfiles'>"
                     "<button>Check Files</button></form>")
 
@@ -148,6 +182,7 @@ def make_handler(state: State) -> type[BaseHTTPRequestHandler]:
             data = urllib.parse.parse_qs(self.rfile.read(length).decode(), keep_blank_values=True)
             if step == "start":
                 state.start = data
+                state.started = True
                 return self._redirect("/submit/42/addfiles")
             if step == "deleteall":
                 state.files = []
@@ -166,6 +201,7 @@ def make_handler(state: State) -> type[BaseHTTPRequestHandler]:
                 if accented and state.metadata_saves == 1:
                     state.metadata["authors"] = state.metadata["authors"].replace("ö", '\\"o')
                     return self._redirect("/submit/42/metadata")
+                state.metadata_done = True
                 return self._redirect("/submit/42/preview")
             if step == "preview":
                 state.cross_lists.append(data["subject_class"][0])
