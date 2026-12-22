@@ -243,3 +243,16 @@ def test_not_reaching_preview_is_an_error(paper: Path, arxiv: tuple[State, str],
     code, out = _save_draft(capsys, paper.parent, url, str(paper), "--accept-agreement")
     assert code == 1 and out["preview"] is None
     assert "Preview" in out["findings"][-1]["message"]
+
+
+def test_unanswered_compilation_is_read_again(paper: Path, arxiv: tuple[State, str],
+                                              capsys: pytest.CaptureFixture[str],
+                                              monkeypatch: pytest.MonkeyPatch) -> None:
+    import push_to_arxiv._save_draft as sub
+
+    state, url = arxiv
+    state.silent_compilations = 1
+    monkeypatch.setattr(sub, "COMPILE_ANSWER", 1500)
+    code, out = _save_draft(capsys, paper.parent, url, str(paper), "--accept-agreement")
+    assert code == 0, out
+    assert out["preview"].endswith("/submit/42/preview")

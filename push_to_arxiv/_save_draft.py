@@ -33,6 +33,8 @@ ARXIV = "https://arxiv.org"
 PROFILE = Path.home() / ".local" / "state" / "push-to-arxiv" / "browser"
 # arXiv scans and compiles while the click waits for its response: "up to 6 minutes", it says.
 SLOW = 370_000
+# Sometimes it never answers the request that compiles, although the compilation ends.
+COMPILE_ANSWER = 120_000
 LICENSES = {
     "cc-by": "creativecommons.org/licenses/by/4.0",
     "cc-by-sa": "creativecommons.org/licenses/by-sa/4.0",
@@ -267,6 +269,8 @@ def _upload(page: Any, base: str, draft: str, tarball: Path, fresh: bool) -> Non
 
 
 def _review(page: Any) -> list[Finding]:
+    from playwright.sync_api import TimeoutError as PlaywrightTimeout
+
     findings = []
     missing = page.locator("text=detected").filter(has_text="missing")
     if missing.count():
@@ -274,8 +278,12 @@ def _review(page: Any) -> list[Finding]:
                                 .locator("xpath=..").inner_text()).strip(), severity="warning"))
     for box in page.locator("input[name=delete_files]:checked").all():
         box.uncheck()  # `check` shipped only the files LaTeX read: keep them all
-    page.locator("button:has-text('Accept and Continue')").first.click(timeout=SLOW)
-    page.wait_for_url(re.compile(r"/process"), timeout=SLOW)
+    process = re.sub(r"/reviewfiles.*", "/process", page.url)
+    try:
+        page.locator("button:has-text('Accept and Continue')").first.click(timeout=COMPILE_ANSWER)
+        page.wait_for_url(re.compile(r"/process"), timeout=COMPILE_ANSWER)
+    except PlaywrightTimeout:
+        page.goto(process, timeout=SLOW)
     return findings
 
 

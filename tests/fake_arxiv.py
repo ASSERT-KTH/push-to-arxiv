@@ -7,6 +7,7 @@ import html
 import json
 import re
 import threading
+import time
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
@@ -32,6 +33,7 @@ class State:
         self.started = False  # the first page is complete
         self.metadata_done = False  # as on arXiv, opening the form un-completes its step
         self.preview_broken = False
+        self.silent_compilations = 0  # requests of the Process page left without a timely answer
 
 
 def _select(name: str, options: list[str]) -> str:
@@ -107,6 +109,9 @@ def make_handler(state: State) -> type[BaseHTTPRequestHandler]:
             step = path.rsplit("/", 1)[-1]
             if step != "start" and not state.started:
                 return self._redirect("/submit/42/start")
+            if step == "process" and state.silent_compilations:
+                state.silent_compilations -= 1
+                time.sleep(6)
             if step == "metadata":
                 state.metadata_done = False
             if step == "preview" and (not state.metadata_done or state.preview_broken):
