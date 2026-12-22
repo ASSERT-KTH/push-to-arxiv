@@ -12,7 +12,7 @@ from pathlib import Path
 from ._context import Context
 from ._finding import Finding
 from ._pipeline import STEPS
-from ._save_draft import ARXIV, LICENSES, PROFILE, read_metadata, save_draft
+from ._save_draft import ARXIV, LICENSES, PROFILE, Metadata, read_metadata, save_draft
 
 EPILOG = """\
 steps, in order:
@@ -44,6 +44,10 @@ the tarball, keeps every file, requires arXiv's compilation to succeed, fills th
 and cross-lists, and stops on the Preview page. It never clicks Submit: open the preview PDF
 and submit yourself.
 
+--replace ID makes a new version of an announced paper you own on arXiv: its files are
+replaced by the archive's, its metadata stays, and --comments, the reason, is appended to its
+comments. With --metadata, the fields of that file replace arXiv's.
+
 output: `draft: N`, `preview: URL` and one line per finding. --json prints
 {"draft": N|null, "preview": URL|null, "findings": [...]}.
 exit status: 0 stopped on Preview, 1 stopped earlier (see findings), 2 usage error.
@@ -53,27 +57,42 @@ exit status: 0 stopped on Preview, 1 stopped earlier (see findings), 2 usage err
 def _save_draft_command(parser: argparse.ArgumentParser, args: argparse.Namespace) -> int:
     if not args.tarball.is_file():
         parser.error(f"{args.tarball} is not a file")
+    if args.replace:
+        args.replace = re.sub(r"^(arxiv:|https?://arxiv\.org/abs/)|v\d+$", "", args.replace,
+                              flags=re.IGNORECASE)
+        if not re.fullmatch(r"\d{4}\.\d{4,5}|[a-z-]+(\.[A-Z]{2})?/\d{7}", args.replace):
+            parser.error(f"--replace {args.replace}: not an arXiv identifier, e.g. 2607.24888")
+        if not args.comments:
+            parser.error("--replace needs --comments, the reason of the new version")
+        if args.category or args.cross_list:
+            parser.error("--replace keeps the paper's categories: no --category, --cross-list")
     meta_path = args.metadata or args.tarball.with_name(
-        args.tarball.name.removesuffix(".tar.gz") + "-metadata.txt")
-    if not meta_path.is_file():
+        re.sub(r"\.(tar\.gz|tgz|zip)$", "", args.tarball.name) + "-metadata.txt")
+    if args.replace and not args.metadata:
+        meta = Metadata({})
+    elif not meta_path.is_file():
         parser.error(f"no metadata file {meta_path}; pass --metadata")
-    meta = read_metadata(meta_path)
+    else:
+        meta = read_metadata(meta_path)
+    if args.replace:
+        meta.cross_lists = []
+    meta.reason = args.comments or ""
     if args.category:
         meta.category = args.category
     if args.cross_list is not None:
         meta.cross_lists = [c for c in args.cross_list.split(",") if c]
     missing = [f for f in ("title", "authors", "abstract") if not meta.fields.get(f)]
-    if missing:
+    if missing and not args.replace:
         parser.error(f"{meta_path} has no {', '.join(missing)}")
     if args.draft is None:
-        if not re.fullmatch(r"[a-z-]+(\.[A-Za-z-]+)?", meta.category or ""):
+        if not args.replace and not re.fullmatch(r"[a-z-]+(\.[A-Za-z-]+)?", meta.category or ""):
             parser.error("a new draft needs a primary category: --category, e.g. cs.SE")
         if not args.accept_agreement:
             parser.error("a new draft needs --accept-agreement: you certify your contact "
                          "details, accept arXiv's Submittal Agreement for all authors and "
                          "state you are an author")
     result = save_draft(args.tarball, meta, draft=args.draft, accept_agreement=args.accept_agreement,
-                    license_key=args.license, base=args.base_url.rstrip("/"),
+                    license_key=args.license, replace=args.replace, base=args.base_url.rstrip("/"),
                     profile=args.profile, headless=args.headless)
     if args.json:
         print(json.dumps(result.to_dict(), indent=1))
@@ -124,7 +143,7 @@ def main(argv: list[str] | None = None) -> int:
     sub_p = sub.add_parser("save-draft", help="save an arXiv draft (files, metadata), stopping on Preview",
                            epilog=SAVE_DRAFT_EPILOG,
                            formatter_class=argparse.RawDescriptionHelpFormatter)
-    sub_p.add_argument("tarball", type=Path, help="the <paper>-arxiv.tar.gz that check wrote")
+    sub_p.add_argument("tarball", type=Path, help="the <paper>-arxiv.tar.gz that check wrote, or a .zip")
     sub_p.add_argument("--metadata", type=Path,
                        help="form fields (default: the <paper>-arxiv-metadata.txt beside the tarball)")
     sub_p.add_argument("--category", help="primary category, e.g. cs.SE "
@@ -134,6 +153,10 @@ def main(argv: list[str] | None = None) -> int:
     sub_p.add_argument("--license", default="cc-by", choices=sorted(LICENSES))
     sub_p.add_argument("--draft", help="reuse this draft (its number in /submit/<n>/): replace "
                        "its files and metadata")
+    sub_p.add_argument("--replace", metavar="ID",
+                       help="make a new version of this announced paper, e.g. 2607.24888")
+    sub_p.add_argument("--comments", help="text appended to the arXiv comments; with --replace, "
+                       "the reason of the new version (required)")
     sub_p.add_argument("--accept-agreement", action="store_true",
                        help="on a new draft, certify your contact details, accept arXiv's "
                        "Submittal Agreement for all authors and state you are an author")

@@ -27,6 +27,8 @@ class State:
         self.compile_ok = True
         self.submitted = False
         self.corrupt = ""  # a field the fake stores wrongly
+        self.owned = ["2607.24888", "2607.24889"]  # announced papers of the user
+        self.replaced = ""
 
 
 def _select(name: str, options: list[str]) -> str:
@@ -66,11 +68,19 @@ def make_handler(state: State) -> type[BaseHTTPRequestHandler]:
             path = urllib.parse.urlparse(self.path).path
             if path == "/user/":
                 if state.logged_in:
-                    return self._send(PAGE.format("account"))
+                    # The Replace icon is documented (info.arxiv.org/help/replace); the markup
+                    # and the link's URL are guesses, never compared with the real page.
+                    rows = "".join(
+                        f"<tr><td><a href='/abs/{p}'>{p}</a></td><td><a href='/replace/{p}'>"
+                        "<img alt='replace icon'></a></td></tr>" for p in state.owned)
+                    return self._send(PAGE.format(f"<table>{rows}</table>"))
                 return self._redirect("/login?next_page=/user/")
             if path == "/login":
                 return self._send(PAGE.format("Log-in to arXiv.org"))
             if path == "/user/create":
+                return self._redirect("/submit/42/start")
+            if path.startswith("/replace/"):
+                state.replaced = path.removeprefix("/replace/")
                 return self._redirect("/submit/42/start")
             step = path.rsplit("/", 1)[-1]
             return self._send(PAGE.format(getattr(self, f"page_{step}")()))

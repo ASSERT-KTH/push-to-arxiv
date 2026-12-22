@@ -2,11 +2,15 @@
 
 Drives arxiv.org/submit with Playwright in a browser profile of its own, where the user logs
 in once (the command never types a password). It starts a new draft (or reuses one with
---draft), uploads the tarball, keeps every file arXiv's scan proposes to delete (`check`
+--draft, or replaces an announced paper with --replace), uploads the archive, keeps every file arXiv's scan proposes to delete (`check`
 shipped only what LaTeX read), requires arXiv's compilation to succeed, fills the metadata
 from the `<paper>-arxiv-metadata.txt` that `check` writes, adds the cross-lists, and stops on
 the Preview page. It never clicks arXiv's final Submit: that is the author's, after reading
 the preview PDF.
+
+A replacement starts from the Replace icon of the paper on arxiv.org/user, which arXiv shows
+only to the paper's owners. arXiv's own metadata stays, except the fields given and the
+comments, where the reason of the replacement is appended.
 
 On a new draft, arXiv's first page asks the submitter to certify their contact details,
 accept the Submittal Agreement on behalf of all authors and state that they are an author;
@@ -46,6 +50,7 @@ class Metadata:
     fields: dict[str, str]  # arXiv form textarea name -> value
     category: str = ""
     cross_lists: list[str] = field(default_factory=list)
+    reason: str = ""  # of a replacement: appended to the comments arXiv has
 
 
 def read_metadata(path: Path) -> Metadata:
@@ -85,7 +90,7 @@ def _err(rule: str, message: str) -> Finding:
 
 
 def save_draft(tarball: Path, meta: Metadata, *, draft: str | None, accept_agreement: bool,
-           license_key: str, base: str = ARXIV, profile: Path = PROFILE, headless: bool = False,
+           license_key: str, replace: str | None = None, base: str = ARXIV, profile: Path = PROFILE, headless: bool = False,
            login_timeout: float = 600) -> Result:
     result = Result(draft=draft or "")
     try:
@@ -103,9 +108,11 @@ def save_draft(tarball: Path, meta: Metadata, *, draft: str | None, accept_agree
         _guard_final_submit(page)
         try:
             _login(page, base, headless, login_timeout)
-            if draft is None:
+            if draft is None and replace:
+                result.draft = _start_replacement(page, base, replace, accept_agreement, license_key)
+            elif draft is None:
                 result.draft = _start(page, base, meta, accept_agreement, license_key)
-            _upload(page, base, result.draft, tarball, fresh=draft is None)
+            _upload(page, base, result.draft, tarball, fresh=draft is None and not replace)
             result.findings += _review(page)
             _process(page)
             _metadata(page, base, result.draft, meta)
@@ -157,6 +164,17 @@ def _start(page: Any, base: str, meta: Metadata, accept: bool, license_key: str)
     if not accept:
         raise Stop(f"draft {m[1]} opened; its first page needs --accept-agreement")
     archive, _, _ = meta.category.partition(".")
+    _agree(page, license_key)
+    page.select_option("select[name=archive]", archive)
+    page.wait_for_function(
+        f"[...document.querySelectorAll('select[name=subject_class] option')]"
+        f".some(o => o.value === '{meta.category}')")
+    page.select_option("select[name=subject_class]", meta.category)
+    _continue(page)
+    return m[1]
+
+
+def _agree(page: Any, license_key: str) -> None:
     page.check("input[name=userinfo]")
     page.check("input[name=agree_terms_conditions]")
     page.check("input[name=is_author][value='1']")
@@ -164,13 +182,32 @@ def _start(page: Any, base: str, meta: Metadata, accept: bool, license_key: str)
     if lic.count() != 1:
         raise Stop(f"license {license_key} not offered")
     lic.check()
-    page.select_option("select[name=archive]", archive)
-    page.wait_for_function(
-        f"[...document.querySelectorAll('select[name=subject_class] option')]"
-        f".some(o => o.value === '{meta.category}')")
-    page.select_option("select[name=subject_class]", meta.category)
+
+
+def _continue(page: Any) -> None:
     page.locator("input[type=submit][value=Continue], button:has-text('Continue')").last.click()
     page.wait_for_url(re.compile(r"/addfiles"))
+
+
+def _start_replacement(page: Any, base: str, paper: str, accept: bool, license_key: str) -> str:
+    """Follow the Replace link of `paper` on the user page. The category is the paper's."""
+    page.goto(f"{base}/user/")
+    row = page.locator("tr", has=page.get_by_text(re.compile(rf"(?<!\d){re.escape(paper)}(?!\d)")))
+    links = row.locator("a[href*='replace' i], a[title*='replace' i], a:has(img[alt*='replace' i])")
+    hrefs = {link.evaluate("a => a.href") for link in links.all()}
+    if len(hrefs) != 1:
+        raise Stop(f"{len(hrefs)} Replace links for {paper} on your arXiv user page; a coauthor who "
+                   "did not submit it first claims ownership with the paper password: "
+                   "https://arxiv.org/auth/need-paper-password")
+    page.goto(hrefs.pop())
+    m = re.search(r"/submit/(\d+)(/|$)", page.url)
+    if not m:
+        raise Stop(f"arXiv did not open a replacement draft of {paper}")
+    if page.locator("input[name=agree_terms_conditions]").count():
+        if not accept:
+            raise Stop(f"draft {m[1]} opened; its first page needs --accept-agreement")
+        _agree(page, license_key)
+        _continue(page)
     return m[1]
 
 
@@ -210,6 +247,11 @@ def _process(page: Any) -> None:
 
 def _metadata(page: Any, base: str, draft: str, meta: Metadata) -> None:
     page.goto(f"{base}/submit/{draft}/metadata")
+    if meta.reason:
+        old = meta.fields.get("comments") or page.input_value("textarea[name=comments]").strip()
+        if meta.reason not in old:  # a rerun on the same draft appends once
+            old = f"{old}; {meta.reason}" if old else meta.reason
+        meta.fields["comments"] = old
     for name, value in meta.fields.items():
         page.fill(f"textarea[name={name}]", value)
     # arXiv converts accents to TeX and shows the form again for a second save.

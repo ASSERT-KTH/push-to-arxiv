@@ -168,3 +168,46 @@ def test_closed_window_is_a_finding(paper: Path, arxiv: tuple[State, str],
     _, url = arxiv
     code, out = _save_draft(capsys, paper.parent, url, str(paper), "--accept-agreement")
     assert code == 1 and [f["rule"] for f in out["findings"]] == ["browser"]
+
+
+def _replace(capsys: pytest.CaptureFixture[str], paper: Path, url: str, *args: str) -> tuple[int, dict]:
+    archive = paper.with_name("new.zip")  # no metadata file beside it: arXiv's metadata stays
+    archive.write_bytes(b"not really a zip")
+    return _save_draft(capsys, paper.parent, url, str(archive), "--comments", "v3: adds a reference",
+                       "--accept-agreement", *args)
+
+
+def test_replace_keeps_metadata_and_appends_reason(paper: Path, arxiv: tuple[State, str],
+                                                   capsys: pytest.CaptureFixture[str]) -> None:
+    state, url = arxiv
+    state.files = ["v2.tar.gz"]
+    state.metadata = {"title": "Announced", "authors": "A. Author", "abstract": "Text.",
+                      "comments": "10 pages"}
+    code, out = _replace(capsys, paper, url, "--replace", "arXiv:2607.24888v2")
+    assert code == 0, out
+    assert state.replaced == "2607.24888" and out["draft"] == "42"
+    assert state.files == ["new.zip"]  # the announced version's files are gone
+    assert state.metadata["title"] == "Announced" and state.metadata["abstract"] == "Text."
+    assert state.metadata["comments"] == "10 pages; v3: adds a reference"
+    assert "subject_class" not in state.start or state.start["subject_class"] == [""]
+    assert state.cross_lists == [] and not state.submitted
+    code, out = _replace(capsys, paper, url, "--replace", "2607.24888", "--draft", "42")
+    assert code == 0, out
+    assert state.metadata["comments"] == "10 pages; v3: adds a reference"  # appended once
+
+
+def test_replace_needs_ownership(paper: Path, arxiv: tuple[State, str],
+                                 capsys: pytest.CaptureFixture[str]) -> None:
+    state, url = arxiv
+    code, out = _replace(capsys, paper, url, "--replace", "2607.2488")
+    assert code == 1 and "need-paper-password" in out["findings"][0]["message"]
+    assert state.replaced == "" and state.files == []
+
+
+def test_replace_needs_a_reason_and_an_identifier(paper: Path,
+                                                  capsys: pytest.CaptureFixture[str]) -> None:
+    for args, message in [(["--replace", "2607.24888"], "--comments"),
+                          (["--replace", "paper", "--comments", "x"], "not an arXiv identifier")]:
+        with pytest.raises(SystemExit) as e:
+            main(["save-draft", str(paper), *args])
+        assert e.value.code == 2 and message in capsys.readouterr().err

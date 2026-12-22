@@ -48,6 +48,7 @@ Exit status: 0 no error finding, 1 error findings, 2 usage error.
 uv pip install -e '.[browser]' && playwright install chromium     # once
 push-to-arxiv save-draft dist/paper-arxiv.tar.gz --category cs.SE --accept-agreement
 push-to-arxiv save-draft dist/paper-arxiv.tar.gz --draft 8566659     # replace a draft's files
+push-to-arxiv save-draft paper-v3.zip --replace 2607.24888 --comments "v3: adds a reference" --accept-agreement
 ```
 
 `save-draft` fills arxiv.org/submit in a browser and stops on the Preview page; it never
@@ -68,6 +69,14 @@ On a new draft, arXiv's first page makes the submitter certify their contact det
 accept the Submittal Agreement on behalf of all authors, and state that they are an
 author. `save-draft` does it only with `--accept-agreement`; an agent passes it only after the
 author said yes.
+
+`--replace ID` makes a new version of an announced paper: it follows the paper's Replace icon
+on your arXiv user page, deletes the files of the previous version, uploads the archive and
+appends `--comments`, the reason of the new version, to the paper's comments. The other fields
+stay as arXiv has them, unless `--metadata` gives new ones. `--draft N` resumes a replacement
+already started. arXiv shows the icon only to the paper's owners: a coauthor who did not submit
+the paper first [claims ownership](https://arxiv.org/auth/need-paper-password) with its paper
+password. The replacement is tested on a local fake, not yet on arXiv's own pages.
 
 ## Outputs
 
